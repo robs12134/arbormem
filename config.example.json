@@ -1,0 +1,9 @@
+{
+  "db_path": "~/.local/share/arbormem/memory.db",
+  "embed_provider": "ollama",
+  "embed_url": "http://127.0.0.1:11434/api/embed",
+  "embed_model": "qwen3-embedding:0.6b",
+  "embed_api_key": "",
+  "embed_timeout": 45.0,
+  "default_agent_id": "agent"
+}
