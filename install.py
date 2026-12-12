@@ -64,6 +64,32 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Skip installing the agent SKILL.md",
     )
+    parser.add_argument(
+        "--gdrive-sync",
+        action="store_true",
+        help="Enable automatic two-way Google Drive sync in the MCP server env",
+    )
+    parser.add_argument(
+        "--gdrive-credentials",
+        default="~/.config/arbormem/gdrive_credentials.json",
+        help="Path to Google OAuth client credentials JSON (default: ~/.config/arbormem/gdrive_credentials.json)",
+    )
+    parser.add_argument(
+        "--gdrive-token",
+        default="~/.config/arbormem/gdrive_token.json",
+        help="Path to Google OAuth token JSON (default: ~/.config/arbormem/gdrive_token.json)",
+    )
+    parser.add_argument(
+        "--gdrive-folder",
+        default="ArborMem",
+        help="Google Drive folder name for syncing (default: ArborMem)",
+    )
+    parser.add_argument(
+        "--gdrive-debounce",
+        type=float,
+        default=5.0,
+        help="Debounce delay in seconds before auto-pushing writes (default: 5.0)",
+    )
     return parser.parse_args()
 
 
@@ -92,6 +118,12 @@ def main() -> None:
     }
     if args.embed_api_key:
         env_block["EMBED_API_KEY"] = args.embed_api_key
+    if args.gdrive_sync:
+        env_block["GDRIVE_SYNC_ENABLED"] = "true"
+        env_block["GDRIVE_CREDENTIALS_PATH"] = str(Path(args.gdrive_credentials).expanduser().resolve())
+        env_block["GDRIVE_TOKEN_PATH"] = str(Path(args.gdrive_token).expanduser().resolve())
+        env_block["GDRIVE_FOLDER_NAME"] = args.gdrive_folder
+        env_block["GDRIVE_DEBOUNCE_SECONDS"] = str(args.gdrive_debounce)
 
     cfg["mcpServers"]["arbormem"] = {
         "command": sys.executable,
@@ -107,6 +139,15 @@ def main() -> None:
         skill_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SKILL_SOURCE, skill_dest)
         print(f"Installed 'arbormem' skill to {skill_dest}")
+
+    if args.gdrive_sync:
+        token_p = Path(args.gdrive_token).expanduser()
+        if not token_p.is_file():
+            print(
+                f"\nGoogle Drive sync enabled. Authenticate once before restarting:\n"
+                f"  python3 {REPO_DIR / 'gdrive_sync.py'} auth "
+                f"--credentials {args.gdrive_credentials} --token {args.gdrive_token}"
+            )
 
     print("\nDone! Restart your agent session to pick up the ArborMem MCP server and skill.")
 

@@ -3,6 +3,10 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+*.db.pre-pull.bak
+*.gdrive_sync.json
+gdrive_credentials.json
+gdrive_token.json
 .venv/
 venv/
 .DS_Store

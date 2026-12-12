@@ -234,6 +234,29 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {},
         },
     },
+    {
+        "name": "memory_sync",
+        "description": (
+            "Check Google Drive automatic sync status or trigger an immediate push, pull, or two-way sync "
+            "of the ArborMem database."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "push", "pull", "sync"],
+                    "description": "Sync operation to perform (default: 'status').",
+                    "default": "status",
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "Force push or pull even when timestamps or checksums match (default: false).",
+                    "default": False,
+                },
+            },
+        },
+    },
 ]
 
 
@@ -302,6 +325,11 @@ def dispatch_tool(store: TopicMemoryStore, name: str, args: dict[str, Any]) -> A
         return store.delete_memory(memory_id=int(args["memory_id"]))
     if name == "memory_reindex":
         return store.reindex_embeddings()
+    if name == "memory_sync":
+        return store.sync_gdrive(
+            action=args.get("action", "status"),
+            force=bool(args.get("force", False)),
+        )
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -313,6 +341,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--embed-url", help="Embedding API endpoint URL")
     parser.add_argument("--embed-model", help="Embedding model name")
     parser.add_argument("--embed-timeout", type=float, help="Embedding HTTP timeout in seconds")
+    parser.add_argument(
+        "--gdrive-sync",
+        action="store_true",
+        default=None,
+        help="Enable automatic Google Drive two-way sync",
+    )
+    parser.add_argument("--gdrive-credentials", help="Path to Google OAuth client credentials JSON")
+    parser.add_argument("--gdrive-token", help="Path to Google OAuth token JSON")
+    parser.add_argument("--gdrive-folder", help="Google Drive folder name (default: ArborMem)")
+    parser.add_argument("--gdrive-file-name", help="Google Drive file name (default: memory.db)")
+    parser.add_argument("--gdrive-debounce", type=float, help="Debounce delay in seconds before auto-push")
     return parser.parse_args(argv)
 
 
@@ -325,81 +364,90 @@ def main(argv: list[str] | None = None) -> None:
         embed_url=cli.embed_url,
         embed_model=cli.embed_model,
         embed_timeout=cli.embed_timeout,
+        gdrive_sync_enabled=cli.gdrive_sync,
+        gdrive_credentials_path=cli.gdrive_credentials,
+        gdrive_token_path=cli.gdrive_token,
+        gdrive_folder_name=cli.gdrive_folder,
+        gdrive_file_name=cli.gdrive_file_name,
+        gdrive_debounce_seconds=cli.gdrive_debounce,
     )
     store = TopicMemoryStore(config=config)
 
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
 
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as exc:
-            _send(_error(None, -32700, f"Parse error: {exc}"))
-            continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError as exc:
+                _send(_error(None, -32700, f"Parse error: {exc}"))
+                continue
 
-        req_id = msg.get("id")
-        method = msg.get("method")
-        params = msg.get("params") or {}
+            req_id = msg.get("id")
+            method = msg.get("method")
+            params = msg.get("params") or {}
 
-        if req_id is None:
-            continue
+            if req_id is None:
+                continue
 
-        try:
-            if method == "initialize":
-                client_ver = params.get("protocolVersion", "2024-11-05")
-                proto_ver = (
-                    client_ver if client_ver in SUPPORTED_PROTOCOL_VERSIONS else "2024-11-05"
-                )
-                _send(
-                    _result(
-                        req_id,
-                        {
-                            "protocolVersion": proto_ver,
-                            "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": SERVER_INFO,
-                        },
+            try:
+                if method == "initialize":
+                    client_ver = params.get("protocolVersion", "2024-11-05")
+                    proto_ver = (
+                        client_ver if client_ver in SUPPORTED_PROTOCOL_VERSIONS else "2024-11-05"
                     )
-                )
-            elif method == "ping":
-                _send(_result(req_id, {}))
-            elif method == "tools/list":
-                _send(_result(req_id, {"tools": TOOLS}))
-            elif method == "tools/call":
-                tool_name = params.get("name", "")
-                tool_args = params.get("arguments") or {}
-                try:
-                    data = dispatch_tool(store, tool_name, tool_args)
                     _send(
                         _result(
                             req_id,
                             {
-                                "content": [
-                                    {
-                                        "type": "text",
-                                        "text": json.dumps(data, indent=2, ensure_ascii=False),
-                                    }
-                                ],
-                                "isError": False,
+                                "protocolVersion": proto_ver,
+                                "capabilities": {"tools": {"listChanged": False}},
+                                "serverInfo": SERVER_INFO,
                             },
                         )
                     )
-                except Exception as exc:
-                    _send(
-                        _result(
-                            req_id,
-                            {
-                                "content": [{"type": "text", "text": f"Error: {exc}"}],
-                                "isError": True,
-                            },
+                elif method == "ping":
+                    _send(_result(req_id, {}))
+                elif method == "tools/list":
+                    _send(_result(req_id, {"tools": TOOLS}))
+                elif method == "tools/call":
+                    tool_name = params.get("name", "")
+                    tool_args = params.get("arguments") or {}
+                    try:
+                        data = dispatch_tool(store, tool_name, tool_args)
+                        _send(
+                            _result(
+                                req_id,
+                                {
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": json.dumps(data, indent=2, ensure_ascii=False),
+                                        }
+                                    ],
+                                    "isError": False,
+                                },
+                            )
                         )
-                    )
-            else:
-                _send(_error(req_id, -32601, f"Method not found: {method}"))
-        except Exception as exc:
-            traceback.print_exc(file=sys.stderr)
-            _send(_error(req_id, -32603, f"Internal error: {exc}"))
+                    except Exception as exc:
+                        _send(
+                            _result(
+                                req_id,
+                                {
+                                    "content": [{"type": "text", "text": f"Error: {exc}"}],
+                                    "isError": True,
+                                },
+                            )
+                        )
+                else:
+                    _send(_error(req_id, -32601, f"Method not found: {method}"))
+            except Exception as exc:
+                traceback.print_exc(file=sys.stderr)
+                _send(_error(req_id, -32603, f"Internal error: {exc}"))
+    finally:
+        store.close()
 
 
 if __name__ == "__main__":

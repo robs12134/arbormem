@@ -66,6 +66,10 @@ Store **one clear, self-contained idea per memory**:
 ### Cross-Topic Links (`memory_link`)
 - When a memory in one branch affects or depends on another branch (e.g., an auth decision in `/work/api/auth` impacting `/work/mobile/login`), connect them with `memory_link(from_id, to_id, relation)` using `relates_to`, `depends_on`, `implements`, `caused_by`, or `contradicts`.
 
+### Google Drive Sync (`memory_sync`)
+- When Google Drive sync is enabled, writes are automatically backed up in the background (debounced) and newer remote snapshots are pulled on startup.
+- Use `memory_sync(action="status")` to check sync state, or `memory_sync(action="sync")` / `push` / `pull` when an immediate sync is needed.
+
 ---
 
 ## 3. What NOT to Store

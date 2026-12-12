@@ -122,8 +122,41 @@ Copy [`config.example.json`](config.example.json) to `~/.config/arbormem/config.
 | `embed_api_key` | `EMBED_API_KEY` | — | `""` |
 | `embed_timeout` | `EMBED_TIMEOUT` | `--embed-timeout` | `45.0` |
 | `default_agent_id` | `MEMORY_DEFAULT_AGENT` | — | `agent` |
+| `gdrive_sync_enabled` | `GDRIVE_SYNC_ENABLED` | `--gdrive-sync` | `false` |
+| `gdrive_credentials_path` | `GDRIVE_CREDENTIALS_PATH` | `--gdrive-credentials` | `~/.config/arbormem/gdrive_credentials.json` |
+| `gdrive_token_path` | `GDRIVE_TOKEN_PATH` | `--gdrive-token` | `~/.config/arbormem/gdrive_token.json` |
+| `gdrive_folder_name` | `GDRIVE_FOLDER_NAME` | `--gdrive-folder` | `ArborMem` |
+| `gdrive_file_name` | `GDRIVE_FILE_NAME` | `--gdrive-file-name` | `memory.db` |
+| `gdrive_debounce_seconds` | `GDRIVE_DEBOUNCE_SECONDS` | `--gdrive-debounce` | `5.0` |
+| `gdrive_sync_on_startup` | `GDRIVE_SYNC_ON_STARTUP` | — | `true` |
+| `gdrive_timeout` | `GDRIVE_TIMEOUT` | — | `30.0` |
 
-> **Graceful Degradation:** If your local embedding server is temporarily offline, ArborMem still stores memories and serves FTS5 keyword search automatically. Run `memory_reindex` later to backfill embeddings.
+> **Graceful Degradation:** If your local embedding server is temporarily offline, ArborMem still stores memories and serves FTS5 keyword search automatically. Run `memory_reindex` later to backfill embeddings. Likewise, if Google Drive is unreachable, ArborMem continues working locally and syncs once connectivity returns.
+
+---
+
+## Automatic Google Drive Sync
+
+ArborMem includes built-in, **zero-dependency** two-way sync via the Google Drive API v3 (`drive.file` scope) using Python's standard library:
+
+- **Safe WAL snapshots:** Uses `sqlite3.Connection.backup()` to produce consistent single-file snapshots before uploading and to restore downloaded snapshots safely (saving a `.pre-pull.bak` backup before overwriting).
+- **Startup pull:** On startup, pulls a newer snapshot from Google Drive if another machine updated it.
+- **Debounced auto-push:** Every write (`memory_store`, `memory_summarize_topic`, `memory_link`, `memory_move_topic`, `memory_delete`, `memory_reindex`) schedules a debounced background upload (default 5s) and flushes cleanly on server shutdown.
+
+### Setup
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), enable the **Google Drive API** and create an **OAuth 2.0 Client ID** (Application type: **Desktop app**).
+2. Download the client JSON and save it to `~/.config/arbormem/gdrive_credentials.json`.
+3. Authenticate once (opens browser for OAuth 2.0 + PKCE):
+   ```bash
+   python3 gdrive_sync.py auth
+   ```
+4. Enable auto-sync via `install.py --gdrive-sync`, `GDRIVE_SYNC_ENABLED=true`, or `"gdrive_sync_enabled": true` in `~/.config/arbormem/config.json`:
+   ```bash
+   python3 install.py --gdrive-sync
+   ```
+
+You can also trigger manual operations from the CLI (`python3 gdrive_sync.py status|push|pull|sync`) or from any agent via the `memory_sync` MCP tool.
 
 ---
 
@@ -140,6 +173,7 @@ Copy [`config.example.json`](config.example.json) to `~/.config/arbormem/config.
 | `memory_move_topic` | Rename or relocate an entire topic subtree |
 | `memory_delete` | Permanently delete a memory by ID |
 | `memory_reindex` | Backfill or refresh embeddings after model changes or offline periods |
+| `memory_sync` | Check Google Drive sync status or trigger an immediate `push`, `pull`, or two-way `sync` |
 
 ---
 
@@ -157,9 +191,12 @@ Because ArborMem runs **without a parallel LLM**, it ships with [`skills/arborme
 
 ```bash
 python3 test_memory.py
+python3 test_gdrive_sync.py
 ```
 
-Covers config loading, `none`/FTS5 mode, OpenAI-compatible `/v1/embeddings`, Ollama `/api/embed`, WAL multi-threaded concurrency, subtree moves, superseding, cross-links, and full MCP JSON-RPC stdio handshakes.
+`test_memory.py` covers config loading, `none`/FTS5 mode, OpenAI-compatible `/v1/embeddings`, Ollama `/api/embed`, WAL multi-threaded concurrency, subtree moves, superseding, cross-links, and full MCP JSON-RPC stdio handshakes.
+
+`test_gdrive_sync.py` runs a self-contained mock OAuth2 + Google Drive v3 server to verify token refresh, debounced auto-push, WAL snapshot integrity, two-way multi-machine sync, offline degradation, and the `memory_sync` MCP tool.
 
 ## License
 

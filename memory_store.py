@@ -25,6 +25,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from gdrive_sync import (
+    DEFAULT_GDRIVE_CREDENTIALS_PATH,
+    DEFAULT_GDRIVE_DEBOUNCE_SECONDS,
+    DEFAULT_GDRIVE_FILE_NAME,
+    DEFAULT_GDRIVE_FOLDER_NAME,
+    DEFAULT_GDRIVE_TIMEOUT,
+    DEFAULT_GDRIVE_TOKEN_PATH,
+    GDriveSyncConfig,
+    GoogleDriveSyncManager,
+)
+
 DEFAULT_CONFIG_PATH = os.path.expanduser("~/.config/arbormem/config.json")
 DEFAULT_DB_PATH = os.path.expanduser("~/.local/share/arbormem/memory.db")
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/api/embed"
@@ -53,6 +64,21 @@ VALID_RELATIONS = {
 }
 
 
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 @dataclass
 class MemoryConfig:
     """Resolved runtime configuration (CLI/args > env vars > config.json > defaults)."""
@@ -64,6 +90,14 @@ class MemoryConfig:
     embed_api_key: str = ""
     embed_timeout: float = DEFAULT_EMBED_TIMEOUT
     default_agent_id: str = "agent"
+    gdrive_sync_enabled: bool = False
+    gdrive_credentials_path: str = DEFAULT_GDRIVE_CREDENTIALS_PATH
+    gdrive_token_path: str = DEFAULT_GDRIVE_TOKEN_PATH
+    gdrive_folder_name: str = DEFAULT_GDRIVE_FOLDER_NAME
+    gdrive_file_name: str = DEFAULT_GDRIVE_FILE_NAME
+    gdrive_debounce_seconds: float = DEFAULT_GDRIVE_DEBOUNCE_SECONDS
+    gdrive_sync_on_startup: bool = True
+    gdrive_timeout: float = DEFAULT_GDRIVE_TIMEOUT
 
     @classmethod
     def load(
@@ -76,6 +110,14 @@ class MemoryConfig:
         embed_api_key: str | None = None,
         embed_timeout: float | None = None,
         default_agent_id: str | None = None,
+        gdrive_sync_enabled: bool | None = None,
+        gdrive_credentials_path: str | None = None,
+        gdrive_token_path: str | None = None,
+        gdrive_folder_name: str | None = None,
+        gdrive_file_name: str | None = None,
+        gdrive_debounce_seconds: float | None = None,
+        gdrive_sync_on_startup: bool | None = None,
+        gdrive_timeout: float | None = None,
     ) -> "MemoryConfig":
         file_data: dict[str, Any] = {}
         cfg_file = config_path or os.environ.get("MEMORY_CONFIG_PATH") or DEFAULT_CONFIG_PATH
@@ -147,6 +189,70 @@ class MemoryConfig:
             or "agent"
         )
 
+        raw_gdrive_enabled = (
+            gdrive_sync_enabled
+            if gdrive_sync_enabled is not None
+            else os.environ.get("GDRIVE_SYNC_ENABLED")
+            if os.environ.get("GDRIVE_SYNC_ENABLED") is not None
+            else file_data.get("gdrive_sync_enabled")
+        )
+        resolved_gdrive_enabled = _parse_bool(raw_gdrive_enabled, default=False)
+
+        resolved_gdrive_creds = os.path.expanduser(
+            gdrive_credentials_path
+            or os.environ.get("GDRIVE_CREDENTIALS_PATH")
+            or file_data.get("gdrive_credentials_path")
+            or DEFAULT_GDRIVE_CREDENTIALS_PATH
+        )
+
+        resolved_gdrive_token = os.path.expanduser(
+            gdrive_token_path
+            or os.environ.get("GDRIVE_TOKEN_PATH")
+            or file_data.get("gdrive_token_path")
+            or DEFAULT_GDRIVE_TOKEN_PATH
+        )
+
+        resolved_gdrive_folder = (
+            gdrive_folder_name
+            or os.environ.get("GDRIVE_FOLDER_NAME")
+            or file_data.get("gdrive_folder_name")
+            or DEFAULT_GDRIVE_FOLDER_NAME
+        )
+
+        resolved_gdrive_file = (
+            gdrive_file_name
+            or os.environ.get("GDRIVE_FILE_NAME")
+            or file_data.get("gdrive_file_name")
+            or DEFAULT_GDRIVE_FILE_NAME
+        )
+
+        raw_gdrive_debounce = (
+            gdrive_debounce_seconds
+            if gdrive_debounce_seconds is not None
+            else os.environ.get("GDRIVE_DEBOUNCE_SECONDS")
+            or file_data.get("gdrive_debounce_seconds")
+            or DEFAULT_GDRIVE_DEBOUNCE_SECONDS
+        )
+        resolved_gdrive_debounce = float(raw_gdrive_debounce)
+
+        raw_gdrive_startup = (
+            gdrive_sync_on_startup
+            if gdrive_sync_on_startup is not None
+            else os.environ.get("GDRIVE_SYNC_ON_STARTUP")
+            if os.environ.get("GDRIVE_SYNC_ON_STARTUP") is not None
+            else file_data.get("gdrive_sync_on_startup")
+        )
+        resolved_gdrive_startup = _parse_bool(raw_gdrive_startup, default=True)
+
+        raw_gdrive_timeout = (
+            gdrive_timeout
+            if gdrive_timeout is not None
+            else os.environ.get("GDRIVE_TIMEOUT")
+            or file_data.get("gdrive_timeout")
+            or DEFAULT_GDRIVE_TIMEOUT
+        )
+        resolved_gdrive_timeout = float(raw_gdrive_timeout)
+
         return cls(
             db_path=resolved_db,
             embed_provider=provider,
@@ -155,6 +261,14 @@ class MemoryConfig:
             embed_api_key=resolved_api_key,
             embed_timeout=resolved_timeout,
             default_agent_id=resolved_agent,
+            gdrive_sync_enabled=resolved_gdrive_enabled,
+            gdrive_credentials_path=resolved_gdrive_creds,
+            gdrive_token_path=resolved_gdrive_token,
+            gdrive_folder_name=resolved_gdrive_folder,
+            gdrive_file_name=resolved_gdrive_file,
+            gdrive_debounce_seconds=resolved_gdrive_debounce,
+            gdrive_sync_on_startup=resolved_gdrive_startup,
+            gdrive_timeout=resolved_gdrive_timeout,
         )
 
 
@@ -283,6 +397,7 @@ class TopicMemoryStore:
         ollama_url: str | None = None,
         embed_model: str | None = None,
         embed_provider: str | None = None,
+        sync_manager: GoogleDriveSyncManager | None = None,
     ) -> None:
         self.config = config or MemoryConfig.load(
             db_path=db_path,
@@ -299,7 +414,51 @@ class TopicMemoryStore:
             api_key=self.config.embed_api_key,
             timeout=self.config.embed_timeout,
         )
+        self.sync_manager = sync_manager or GoogleDriveSyncManager(
+            db_path=self.db_path,
+            config=GDriveSyncConfig(
+                enabled=self.config.gdrive_sync_enabled,
+                credentials_path=self.config.gdrive_credentials_path,
+                token_path=self.config.gdrive_token_path,
+                folder_name=self.config.gdrive_folder_name,
+                file_name=self.config.gdrive_file_name,
+                debounce_seconds=self.config.gdrive_debounce_seconds,
+                sync_on_startup=self.config.gdrive_sync_on_startup,
+                timeout=self.config.gdrive_timeout,
+            ),
+        )
+        self.sync_manager.sync_on_startup()
         self._init_db()
+
+    def _notify_write(self) -> None:
+        if self.sync_manager is not None:
+            self.sync_manager.schedule_push()
+
+    def close(self) -> None:
+        if self.sync_manager is not None:
+            self.sync_manager.close()
+
+    def sync_gdrive(self, action: str = "status", force: bool = False) -> dict[str, Any]:
+        act = action.strip().lower()
+        if act == "status":
+            return self.sync_manager.status()
+        if not self.sync_manager.config.enabled and act in {"push", "pull", "sync"}:
+            # Allow explicit manual sync even if background auto-sync is disabled,
+            # as long as credentials/token are authenticated.
+            pass
+        if act == "push":
+            return self.sync_manager.push(force=force)
+        if act == "pull":
+            res = self.sync_manager.pull(force=force)
+            if res.get("status") == "pulled":
+                self._init_db()
+            return res
+        if act == "sync":
+            res = self.sync_manager.sync(force=force)
+            if res.get("status") == "pulled":
+                self._init_db()
+            return res
+        raise ValueError(f"Invalid sync action '{action}'. Must be one of: ['pull', 'push', 'status', 'sync']")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
@@ -489,6 +648,8 @@ class TopicMemoryStore:
                 (now, norm_path),
             )
 
+        self._notify_write()
+
         return {
             "id": new_id,
             "topic_path": norm_path,
@@ -510,6 +671,7 @@ class TopicMemoryStore:
                 "UPDATE topics SET summary = ?, updated_at = ? WHERE path = ?",
                 (summary.strip(), now, norm_path),
             )
+        self._notify_write()
         return {"topic_path": norm_path, "summary": summary.strip(), "updated_at": now}
 
     def list_tree(self, path: str = "/", max_depth: int = 3) -> dict[str, Any]:
@@ -812,6 +974,7 @@ class TopicMemoryStore:
                 """,
                 (int(from_id), int(to_id), rel, now),
             )
+        self._notify_write()
         return {"from_id": int(from_id), "to_id": int(to_id), "relation": rel, "created_at": now}
 
     def move_topic(self, old_path: str, new_path: str) -> dict[str, Any]:
@@ -852,12 +1015,15 @@ class TopicMemoryStore:
                 )
                 moved += 1
 
+        self._notify_write()
         return {"old_path": src, "new_path": dst, "topics_moved": moved}
 
     def delete_memory(self, memory_id: int) -> dict[str, Any]:
         with self._connect() as conn:
             res = conn.execute("DELETE FROM memories WHERE id = ?", (int(memory_id),))
             deleted = res.rowcount > 0
+        if deleted:
+            self._notify_write()
         return {"id": int(memory_id), "deleted": deleted}
 
     def reindex_embeddings(self) -> dict[str, Any]:
@@ -891,6 +1057,9 @@ class TopicMemoryStore:
                     updated += 1
                 else:
                     failed += 1
+
+        if updated > 0:
+            self._notify_write()
 
         return {
             "provider": self.embedder.provider,
